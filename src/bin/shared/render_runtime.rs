@@ -2232,7 +2232,9 @@ fn ad_weather(args: &Map<String, Value>, _info: &Map<String, Value>) -> Option<V
 }
 
 fn ad_email_imap_alert(args: &Map<String, Value>, _info: &Map<String, Value>) -> Option<Value> {
+    use powerliners::extensions::segment_watchdog;
     use powerliners::ported::segments::common::mail::{EmailIMAPSegment, IMAP4_SSL_PORT};
+    use std::time::Duration;
     // py:22-35  key() — args with the env-var credential indirection
     // (py:26-33) and python's server/port/folder defaults. The theme
     // supplies username/password; everything else falls back.
@@ -2278,15 +2280,38 @@ fn ad_email_imap_alert(args: &Map<String, Value>, _info: &Map<String, Value>) ->
             return EmailIMAPSegment::render_one(v, max_msgs).map(Value::Array);
         }
     }
-    let t0 = std::time::Instant::now();
-    let unseen = EmailIMAPSegment::compute_state(&key);
+
+    // Run the IMAP probe under the segment watchdog so a wedged server
+    // can never block the render. The watchdog releases the caller at
+    // the deadline (DEFAULT_TIMEOUT = 2s) and serves the last-good
+    // value from cache while the probe thread finishes in the
+    // background.
+    let (unseen_value, outcome) = segment_watchdog::run(
+        "email_imap_alert",
+        Duration::from_secs(2),
+        move || EmailIMAPSegment::compute_state(&key).map(|n| Value::from(n)),
+    );
+
+    let unseen: Option<i64> = match outcome {
+        segment_watchdog::Outcome::Completed => unseen_value.and_then(|v| v.as_i64()),
+        segment_watchdog::Outcome::TimedOut
+        | segment_watchdog::Outcome::Skipped
+        | segment_watchdog::Outcome::Failed => cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .and_then(|(_, _, v)| v),
+    };
+
+    if unseen.is_some() {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((ck, std::time::Instant::now(), unseen));
+    }
+
     powerliners::extensions::diag_log::log(&format!(
-        "email probe dt={}ms unseen={}",
-        t0.elapsed().as_millis(),
+        "email probe outcome={:?} unseen={}",
+        outcome,
         unseen.map_or_else(|| "unavailable".to_string(), |n| n.to_string())
     ));
-    *cache.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((ck, std::time::Instant::now(), unseen));
     EmailIMAPSegment::render_one(unseen, max_msgs).map(Value::Array)
 }
 
