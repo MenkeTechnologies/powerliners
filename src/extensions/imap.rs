@@ -20,7 +20,13 @@ use std::time::{Duration, Instant};
 /// STATUS. Python has no timeout (KwThreadedSegment's worker thread
 /// absorbs a hang); callers render synchronously, so the session gets
 /// a hard deadline instead.
-const PROBE_DEADLINE: Duration = Duration::from_secs(8);
+///
+/// Chosen against a 2 s tmux `status-interval`: a wedged IMAP server
+/// must not hold the whole statusline for eight seconds. Two seconds
+/// is enough for a healthy IMAPS round-trip on any network, and lets
+/// the `segment_watchdog` serve the last-good value while the probe
+/// recovers.
+const PROBE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// mail.py:41-49 — connect (SSL when `use_ssl`), log in, read
 /// `STATUS <folder> (UNSEEN)`. Every error collapses to `Err` so the
