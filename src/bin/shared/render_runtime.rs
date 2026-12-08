@@ -2281,16 +2281,14 @@ fn ad_email_imap_alert(args: &Map<String, Value>, _info: &Map<String, Value>) ->
         }
     }
 
-    // Run the IMAP probe under the segment watchdog so a wedged server
-    // can never block the render. The watchdog releases the caller at
-    // the deadline (DEFAULT_TIMEOUT = 2s) and serves the last-good
-    // value from cache while the probe thread finishes in the
-    // background.
-    let (unseen_value, outcome) = segment_watchdog::run(
-        "email_imap_alert",
-        Duration::from_secs(2),
-        move || EmailIMAPSegment::compute_state(&key).map(|n| Value::from(n)),
-    );
+    // Run the IMAP probe under the segment watchdog so a wedged
+    // server can never block the render. The watchdog releases the
+    // caller at the deadline (DEFAULT_TIMEOUT = 2s) and serves the
+    // last-good value from cache while the probe thread finishes in
+    // the background.
+    let probe = move || EmailIMAPSegment::compute_state(&key).map(Value::from);
+    let (unseen_value, outcome) =
+        segment_watchdog::run("email_imap_alert", Duration::from_secs(2), probe);
 
     let unseen: Option<i64> = match outcome {
         segment_watchdog::Outcome::Completed => unseen_value.and_then(|v| v.as_i64()),
